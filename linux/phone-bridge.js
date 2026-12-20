@@ -29,6 +29,7 @@ const { Session, ACTION } = require('./scrcpy');
 const { KeyState, ANDROID } = require('./android-keys');
 const { PhoneInput } = require('../shared/phoneinput.js');
 const Modes = require('../shared/phonemodes.js');
+const HotspotAdb = require('../shared/hotspot-adb.js');
 const { NativeScreen } = require('../shared/nativescreen.js');
 
 const T = P.T;
@@ -170,6 +171,7 @@ class PhoneBridge extends EventEmitter {
       iosMic: this.iosMic, // an iPhone's microphone: {asked, on, error}
       state: this.state, message: this.message, serial: this.serial, available: this.adb.available, canPair: this.canPair, inputBlocked: this.inputBlocked,
       via: this.via, // 'usb' | 'wifi' | null: how adb reaches the phone
+      hotspotSupport: true, hotspot: !!(this.phone.adb && this.phone.adb.hotspot),
       input: this.inputVia, inputMode: this.inputMode, // the mouse and keyboard: what they go through now, and the choice
       // The screen and the sound, the same way ('adb' | 'native', and 'auto' | 'adb' | 'native');
       // nativeMirror: the phone's app can share its screen itself (an older one can't); need: wireless debugging is wanted
@@ -348,22 +350,23 @@ class PhoneBridge extends EventEmitter {
     // Only at the session's own network address: on Bluetooth or the cable that's 127.0.0.1, where
     // port 5555 is this computer's Android emulator, and the phone's Wi-Fi address is out of reach.
     const c = this.server.current;
-    const sessionIp = c && c.transport !== 'ble' && c.address && !/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(c.address) ? c.address.replace(/^::ffff:/, '') : '';
+    const sessionIp = HotspotAdb.sessionAddress(c);
     if (sessionIp && sessionIp === address) {
-      const serial = `${address}:${TCPIP_PORT}`;
-      const r = await this.adb.connect(address, TCPIP_PORT);
-      if (r.ok && await this._findDevice(address)) return this._kick();
-      // Not allowed yet ("failed to authenticate", kept as unauthorized): the phone asks; keep that connection.
-      if ((await this.adb.devices()).some((d) => d.serial === serial && d.state === 'unauthorized')) {
-        return this._set('waitingWifi', 'Tap Allow on the phone (“Allow USB debugging?”).');
+      const result = await HotspotAdb.connectLegacy(this.adb, sessionIp);
+      if (result === 'ready' || result === 'pending') {
+        // Wait for the next regular poll (the track-devices feed may still be catching up).
+        return this._set('connecting', 'Connecting to the phone over the network…');
       }
-      if (r.ok) await this.adb.disconnect(serial);
+      if (result === 'authorize') return this._set('waitingWifi', 'Tap Allow on the phone (“Allow USB debugging?”).');
+      if (a.hotspot && !a.wifi) {
+        return this._set('waitingWifi', 'Hotspot debugging needs USB setup first. Connect the phone by USB, allow USB debugging, wait for Ready, then unplug and reconnect over its private hotspot.');
+      }
     }
     // A direct Wi-Fi link without a Wi-Fi network on the phone: wireless debugging can’t come on. (On
     // its own Wi-Fi as well it can, reached at the session's address; older apps don't say: the address.)
     const direct = a.net === false || (!a.wifi && /^192\.168\.(49|137)\./.test(address));
     if (!a.wifi || direct) {
-      if (a.canEnable) this.server.sendToClient({ t: T.ADB_ENABLE, on: true }); // also refreshes adb.state
+      if (a.canEnable && !direct) this.server.sendToClient({ t: T.ADB_ENABLE, on: true }); // also refreshes adb.state
       if (a.canEnable && !direct) return this._set('connecting', 'Turning on wireless debugging…');
       // Android keeps wireless debugging off without a Wi-Fi network: a Wi-Fi Direct group isn't one.
       // On Bluetooth that's a phone on no Wi-Fi network at all, not a direct link.
@@ -437,9 +440,10 @@ class PhoneBridge extends EventEmitter {
       || (process.env.TWINDESK_ADB_SERIAL && list.find((x) => x.serial === process.env.TWINDESK_ADB_SERIAL && x.state === 'device'));
     if (d) return d.serial;
     // Plugged in with a USB cable: the same phone if its Wi-Fi address is the one on the link.
-    for (const x of list.filter((y) => y.state === 'device' && !/[:]/.test(y.serial) && !y.serial.startsWith('emulator-'))) {
-      const r = await this.adb.shell(x.serial, 'ip -4 addr show wlan0', { timeout: 4000 });
-      if (address && new RegExp(`inet ${address.replace(/\./g, '\\.')}/`).test(r.out)) return x.serial;
+    for (const x of list.filter((y) => y.state === 'device' && !/[:]/.test(y.serial) && !y.serial.startsWith('emulator-') && !y.serial.includes('._adb-tls'))) {
+      const hotspot = this.phone.adb && this.phone.adb.hotspot;
+      const r = await this.adb.shell(x.serial, hotspot ? 'ip -o -4 addr show' : 'ip -4 addr show wlan0', { timeout: 4000 });
+      if (!r.code && HotspotAdb.hasAddress(r.out, address)) return x.serial;
     }
     return null;
   }
@@ -630,7 +634,7 @@ class PhoneBridge extends EventEmitter {
   adbAddress() {
     const c = this.server.current;
     const a = this.phone.adb || {};
-    const onNet = c && c.address && c.address !== '127.0.0.1' && c.address !== '::1' && c.transport !== 'ble';
+    const onNet = c && c.address && !/^127\./.test(c.address.replace(/^::ffff:/i, '')) && c.address !== '::1' && c.transport !== 'ble';
     return (onNet ? c.address.replace(/^::ffff:/, '') : '') || a.address || (c && c.address) || '';
   }
 

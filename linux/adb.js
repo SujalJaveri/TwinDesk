@@ -73,9 +73,9 @@ class Adb {
   }
 
   // [{serial, state}]
-  async devices() {
+  async devices({ fresh = false } = {}) {
     // The adb server's own feed once it's up (shared/adbtrack.js): no process per poll.
-    if (this.track.list) return this.track.list.map((d) => ({ ...d }));
+    if (!fresh && this.track.list) return this.track.list.map((d) => ({ ...d }));
     const r = await this.run(['devices']);
     this.track.ensure();
     return parse(r.out.split('\n').slice(1).join('\n'));
