@@ -21,7 +21,7 @@ const ctx = vm.createContext({
 ctx.window.UI = UI;
 for (const f of ['ui-kinds.js', 'ui-fullkvm.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), ctx);
 
-const state = (kind) => ({ kind, phone: kind === 'tv' ? { info: { caps: ['tv'] }, connected: { id: 'tv1' } } : {} });
+const state = (kind) => ({ kind, phone: kind === 'computer' ? {} : { connected: { id: 'phone1' }, ...(kind === 'tv' ? { info: { caps: ['tv'] } } : {}) } });
 const shown = (id, kind) => { const d = tabs.find((x) => x.id === id); assert.ok(d, id); return !(d.hidden && d.hidden(state(kind))); };
 
 for (const kind of ['computer', 'android', 'ios', 'tv']) assert.ok(shown('fullkvm', kind), `Login & UAC with ${kind} in session`);
