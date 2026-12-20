@@ -41,6 +41,17 @@ UI.adbCard = () => {
     t('After the first pairing, TwinDesk turns wireless debugging on by itself.'),
   ].map((t) => el('li', { text: t })));
 
+  let hotspotOpen = false;
+  const hotspotBtn = UI.button(t('Hotspot setup'), () => { hotspotOpen = !hotspotOpen; UI.state && update(UI.state); }, 'small');
+  const hotspotRetry = UI.button(t('Connect over hotspot'), () => api.phoneRetry(), 'small primary');
+  const hotspotRow = UI.row(t('Phone hotspot'), t('Use USB debugging once, then connect over your own private hotspot.'), [hotspotBtn, hotspotRetry]);
+  const hotspotSteps = el('ol', { class: 'how-steps' }, [
+    t('Enable Developer options and USB debugging on the phone. Leave Wireless debugging off if Android will not turn it on.'),
+    t('Connect the phone with a USB data cable and accept its debugging authorization. Wait for Ready.'),
+    t('Keep the phone’s password-protected hotspot on and join it from this computer. Unplug the phone, reconnect it in TwinDesk and select Connect over hotspot.'),
+    t('Legacy network debugging is not encrypted. Only use a trusted private hotspot. Turn off USB debugging when finished. After a phone restart, repeat USB setup if needed.'),
+  ].map((text) => el('li', { text })));
+
   const code = el('input', { type: 'text', placeholder: '123456', maxLength: 7, inputMode: 'numeric', autocomplete: 'off', spellcheck: false, attrs: { 'aria-label': t('Pairing code') } });
   const where = el('input', { type: 'text', placeholder: t('Address:port (optional)'), autocomplete: 'off', spellcheck: false, attrs: { 'aria-label': t('Pairing address') } });
   const pairBtn = UI.button(t('Pair'), () => api.phonePair({ code: code.value.replace(/\D/g, ''), where: where.value }), 'small primary'); // "123 456", "123-456" too
@@ -91,7 +102,7 @@ UI.adbCard = () => {
     });
     sysList.replaceChildren(...rows);
   }
-  const card = UI.card(t('Wireless debugging'), [row, how, pairRow].concat(qr ? [qr.el] : [], [steps, fullRow, sysRow, sysBox]));
+  const card = UI.card(t('Wireless debugging'), [row, how, hotspotRow, hotspotSteps, pairRow].concat(qr ? [qr.el] : [], [steps, fullRow, sysRow, sysBox]));
 
   function update(s) {
     const ph = s.phone || {};
@@ -117,12 +128,19 @@ UI.adbCard = () => {
     howBtn.hidden = ready;
     howBtn.textContent = howOpen ? t('Hide steps') : t('Show steps');
     how.hidden = ready || !howOpen;
-    pairRow.hidden = !pairable;
+    const hotspot = br.hotspotSupport && br.hotspot;
+    hotspotRow.hidden = !br.hotspotSupport;
+    hotspotRetry.hidden = ready;
+    hotspotBtn.textContent = hotspotOpen ? t('Hide steps') : t('Hotspot setup');
+    hotspotSteps.hidden = hotspotRow.hidden || !hotspotOpen;
+    if (hotspot && !ready) row.setHint(UI.adbMessage(br.message) || t('Connect using the hotspot setup steps.'));
+    pairRow.hidden = !pairable || (hotspot && !(ph.adb && ph.adb.wifi));
     steps.set(br.state === 'needsPair' ? t('TwinDesk pairs with the phone’s wireless debugging once. After that, mirroring, phone apps and ADB control work without this step.') : '');
-    if (qr) qr.update(s, pairable);
+    if (qr) qr.update(s, pairable && !(hotspot && !(ph.adb && ph.adb.wifi)));
     if (UI.adbBle && UI.adbBle(s, card, row, pill)) {
       steps.set('');
       pairRow.hidden = how.hidden = howBtn.hidden = true;
+      hotspotRow.hidden = hotspotSteps.hidden = true;
       if (qr) qr.el.hidden = true;
     }
 
